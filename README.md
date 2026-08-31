@@ -4,6 +4,11 @@ A brick breaker built from brand assets: grey Modal prisms are the breakable bri
 green Modal prisms are the paddle and the indestructible bumpers, and the ball is the
 Devin mark, always rotated so the ">" points along its velocity.
 
+Every level opens with the bricks flying in as upright prisms that assemble into the
+Modal mark — two chevrons, alternating mirrored prism faces — before pivoting flat into
+the playfield grid. The paddle joins the same move: one upright prism that lies down and
+spreads into the bar.
+
 ## Run
 
 Any static server, e.g.:
@@ -16,8 +21,20 @@ python3 -m http.server 8123
 ## Controls
 
 - Mouse / touch or ← → to move the paddle
-- Space or click to launch
+- Space or click to launch (and to skip a level intro)
 - P to pause, M to mute
+
+## Power-ups
+
+Broken bricks sometimes drop a Cognition-icon chip; catch it with the paddle.
+
+| Chip | Effect |
+| --- | --- |
+| WIDE | paddle 1.42× wider, 16s |
+| MULTI | splits into two extra balls (5 max) |
+| SLOW | everything in flight drops to 70% speed, 11s |
+| GRIP | the paddle catches the ball; Space re-launches, 13s |
+| +LIFE | one extra life |
 
 ## Physics
 

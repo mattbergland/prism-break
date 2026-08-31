@@ -10,14 +10,20 @@
   const HUD_H = 52;
   const FIELD_TOP = HUD_H;
 
-  const BRICK_H = 54;
-  const BRICK_ASPECT = 594 / 631;        // grey prism natural w/h
-  const BRICK_W = Math.round(BRICK_H * BRICK_ASPECT);
+  const PRISM_ASPECT = 594 / 631;        // grey prism natural w/h
+
+  // play pose: prisms lie flat, so bricks are wide bars
+  const BRICK_W = 76;
+  const BRICK_H = 34;
   const GAP = 6;
-  const COLS = 14;
+  const COLS = 11;
   const GRID_W = COLS * BRICK_W + (COLS - 1) * GAP;
   const GRID_X = (W - GRID_W) / 2;
-  const GRID_Y = FIELD_TOP + 34;
+  const GRID_Y = FIELD_TOP + 44;
+
+  // logo pose: prisms stand upright, exactly as the Modal mark is drawn
+  const STAND_H = 58;
+  const STAND_W = STAND_H * PRISM_ASPECT;
 
   const BALL_R = 14;
   const PADDLE_H = 26;
@@ -29,6 +35,14 @@
   const MIN_VY_FRAC = 0.34;
   const MIN_VX_FRAC = 0.15;
 
+  // intro timeline (seconds)
+  const FLY_DUR = 0.62;
+  const FLY_STAGGER = 0.34;
+  const HOLD_END = 1.62;
+  const UNFOLD_DUR = 0.72;
+  const UNFOLD_STAGGER = 0.42;
+  const INTRO_END = HOLD_END + UNFOLD_DUR + UNFOLD_STAGGER + 0.12;
+
   const LEVEL_NAMES = [
     'COLD START', 'WARM POOL', 'FAN OUT', 'AUTOSCALE',
     'GPU BURST', 'CHECKPOINT', 'SHARDED', 'HOT PATH',
@@ -37,9 +51,22 @@
 
   const PATTERNS = ['solid', 'checker', 'pyramid', 'diamond', 'columns', 'hourglass', 'arrow', 'fortress'];
 
+  const POWERS = {
+    wide:   { label: 'WIDE',  color: '#3ddc6e', dur: 16 },
+    multi:  { label: 'MULTI', color: '#ffffff', dur: 0 },
+    slow:   { label: 'SLOW',  color: '#5ac8fa', dur: 11 },
+    grip:   { label: 'GRIP',  color: '#b06bff', dur: 13 },
+    life:   { label: '+LIFE', color: '#ff5f8f', dur: 0 }
+  };
+  const POWER_KEYS = Object.keys(POWERS);
+  const SLOW_FACTOR = 0.7;
+
   // ---------------------------------------------------------------- utilities
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const rand = (a, b) => a + Math.random() * (b - a);
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const easeOut = t => 1 - Math.pow(1 - t, 3);
+  const easeInOut = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
   // ---------------------------------------------------------------- dom setup
   const canvas = document.getElementById('game');
@@ -66,7 +93,8 @@
   const SOURCES = {
     green: 'assets/prism_green.png',
     grey: 'assets/prism_grey.png',
-    ball: 'assets/devin_ball.png'
+    ball: 'assets/devin_ball.png',
+    icon: 'assets/cognition_icon.svg'
   };
 
   function loadAssets() {
@@ -114,7 +142,7 @@
 
   // ---------------------------------------------------------------- state
   const game = {
-    mode: 'attract',              // attract | serve | play | paused | levelclear | over
+    mode: 'attract',              // attract | intro | serve | play | paused | levelclear | over
     level: 1,
     score: 0,
     best: Number(localStorage.getItem('prismbreak.best') || 0),
@@ -123,15 +151,26 @@
     bricks: [],
     bumpers: [],
     particles: [],
-    trail: [],
+    powerups: [],
+    effects: { wide: 0, slow: 0, grip: 0 },
+    pickup: null,                 // { label, color, life }
     shake: 0,
     flash: 0,
     ambient: [],
+    intro: 0,
     time: 0
   };
 
-  const ball = { x: W / 2, y: PADDLE_Y - 40, vx: 0, vy: 0, spin: 0, angle: 0 };
-  const paddle = { x: W / 2, w: 168, vx: 0, targetX: W / 2 };
+  const balls = [];
+  const paddle = { x: W / 2, w: 168, baseW: 168, vx: 0, targetX: W / 2 };
+
+  function newBall(x, y) {
+    return { x, y, vx: 0, vy: 0, spin: 0, angle: -Math.PI / 2, trail: [], stuck: false, stuckOff: 0 };
+  }
+
+  function paddleW() {
+    return paddle.baseW * (game.effects.wide > 0 ? 1.42 : 1);
+  }
 
   // ---------------------------------------------------------------- level gen
   function patternMask(pattern, rows, cols, r, c) {
@@ -147,6 +186,43 @@
       case 'fortress': return r === 0 || r === rows - 1 || c === 0 || c === cols - 1 || (r + c) % 4 === 0;
       default: return true;
     }
+  }
+
+  // The Modal mark is two prisms leaning into each other — a pair of chevrons.
+  // Every brick gets a slot along one of the four strokes, alternating the
+  // mirrored prism face so the assembled shape reads as the logo.
+  function assignLogoSlots(bricks) {
+    const cx = W / 2;
+    const cy = FIELD_TOP + 232;
+    const top = cy - 104;
+    const bottom = cy + 104;
+    const xs = [cx - 262, cx - 131, cx, cx + 131, cx + 262];
+    const strokes = [];
+    for (let i = 0; i < 4; i++) {
+      strokes.push({
+        x0: xs[i], y0: i % 2 === 0 ? bottom : top,
+        x1: xs[i + 1], y1: i % 2 === 0 ? top : bottom,
+        mirror: i % 2 === 1,
+        n: 0
+      });
+    }
+    bricks.forEach((b, i) => strokes[i % 4].n++);
+    const seen = [0, 0, 0, 0];
+    bricks.forEach((b, i) => {
+      const s = strokes[i % 4];
+      const k = (seen[i % 4]++ + 0.5) / s.n;
+      b.logoX = lerp(s.x0, s.x1, k);
+      b.logoY = lerp(s.y0, s.y1, k);
+      b.mirror = s.mirror;
+      // fly-in start: scattered off the field, tumbling
+      const edge = Math.floor(rand(0, 4));
+      b.flyX = edge === 0 ? -120 : edge === 1 ? W + 120 : rand(-80, W + 80);
+      b.flyY = edge === 2 ? -140 : edge === 3 ? H + 160 : rand(FIELD_TOP - 120, H + 120);
+      b.flyRot = rand(-Math.PI, Math.PI);
+      b.flyDelay = (i / Math.max(bricks.length - 1, 1)) * FLY_STAGGER;
+      b.unfoldDelay = (b.row / 6) * UNFOLD_STAGGER * 0.55 +
+                      (b.col / COLS) * UNFOLD_STAGGER * 0.45;
+    });
   }
 
   function buildLevel(level) {
@@ -170,11 +246,12 @@
         });
       }
     }
+    assignLogoSlots(bricks);
 
     // green bumpers: indestructible bouncers that appear as difficulty ramps
     const bumpers = [];
     const bumperCount = level >= 8 ? 4 : level >= 5 ? 3 : level >= 3 ? 2 : 0;
-    const bandTop = GRID_Y + rows * (BRICK_H + GAP) + 26;
+    const bandTop = GRID_Y + rows * (BRICK_H + GAP) + 40;
     for (let i = 0; i < bumperCount; i++) {
       const w = 58;
       const h = Math.round(w / (556 / 576));
@@ -185,7 +262,12 @@
 
     game.bricks = bricks;
     game.bumpers = bumpers;
-    paddle.w = clamp(178 - level * 7, 96, 178);
+    game.powerups.length = 0;
+    game.effects.wide = game.effects.slow = game.effects.grip = 0;
+    paddle.baseW = clamp(178 - level * 7, 96, 178);
+    paddle.w = paddle.baseW;
+    game.intro = 0;
+    game.mode = 'intro';
   }
 
   function levelSpeed(level) {
@@ -193,24 +275,35 @@
   }
 
   function resetBall() {
-    ball.x = paddle.x;
-    ball.y = PADDLE_Y - BALL_R - 4;
-    ball.vx = 0;
-    ball.vy = 0;
-    ball.spin = 0;
-    ball.angle = -Math.PI / 2;
-    game.trail.length = 0;
+    balls.length = 0;
+    balls.push(newBall(paddle.x, PADDLE_Y - BALL_R - 4));
     game.mode = 'serve';
   }
 
   function launchBall() {
-    if (game.mode !== 'serve') return;
-    const speed = levelSpeed(game.level);
-    const a = -Math.PI / 2 + rand(-0.38, 0.38);
-    ball.vx = Math.cos(a) * speed;
-    ball.vy = Math.sin(a) * speed;
-    game.mode = 'play';
-    blip(660, 0.08, 'triangle', 0.045);
+    if (game.mode === 'intro') { game.intro = INTRO_END; return; }
+    if (game.mode === 'serve') {
+      const speed = levelSpeed(game.level) * (game.effects.slow > 0 ? SLOW_FACTOR : 1);
+      const a = -Math.PI / 2 + rand(-0.38, 0.38);
+      balls[0].vx = Math.cos(a) * speed;
+      balls[0].vy = Math.sin(a) * speed;
+      game.mode = 'play';
+      blip(660, 0.08, 'triangle', 0.045);
+      return;
+    }
+    if (game.mode === 'play') {
+      for (const b of balls) if (b.stuck) releaseStuck(b);
+    }
+  }
+
+  // send a ball held by the GRIP power-up back up the field
+  function releaseStuck(b) {
+    b.stuck = false;
+    const speed = levelSpeed(game.level) * (game.effects.slow > 0 ? SLOW_FACTOR : 1);
+    const a = -Math.PI / 2 + clamp(b.stuckOff, -1, 1) * 1.0;
+    b.vx = Math.cos(a) * speed;
+    b.vy = Math.sin(a) * speed;
+    blip(700, 0.07, 'triangle', 0.04);
   }
 
   function startGame() {
@@ -219,8 +312,10 @@
     game.lives = 3;
     game.combo = 1;
     game.particles.length = 0;
+    game.pickup = null;
     buildLevel(1);
     resetBall();
+    game.mode = 'intro';
     show(null);
   }
 
@@ -229,17 +324,17 @@
   }
 
   // ---------------------------------------------------------------- physics
-  function reflect(nx, ny, restitution) {
-    const dot = ball.vx * nx + ball.vy * ny;
-    ball.vx -= (1 + restitution) * dot * nx;
-    ball.vy -= (1 + restitution) * dot * ny;
+  function reflect(b, nx, ny, restitution) {
+    const dot = b.vx * nx + b.vy * ny;
+    b.vx -= (1 + restitution) * dot * nx;
+    b.vy -= (1 + restitution) * dot * ny;
   }
 
   // tangential contact transfers a bit of spin (rolling friction on impact)
-  function applySpinFromContact(nx, ny) {
+  function applySpinFromContact(b, nx, ny) {
     const tx = -ny, ty = nx;
-    const vt = ball.vx * tx + ball.vy * ty;
-    ball.spin = clamp(ball.spin * 0.7 - vt * 0.004, -14, 14);
+    const vt = b.vx * tx + b.vy * ty;
+    b.spin = clamp(b.spin * 0.7 - vt * 0.004, -14, 14);
   }
 
   function circleRectHit(cx, cy, r, rect) {
@@ -260,27 +355,29 @@
     return { nx: 0, ny: 1, depth: r + bottom };
   }
 
-  function clampSpeed() {
-    const sp = Math.hypot(ball.vx, ball.vy);
-    const target = clamp(sp, 240, MAX_SPEED);
+  function clampSpeed(b) {
+    const floor = 240 * (game.effects.slow > 0 ? SLOW_FACTOR : 1);
+    const ceil = MAX_SPEED * (game.effects.slow > 0 ? SLOW_FACTOR : 1);
+    const sp = Math.hypot(b.vx, b.vy);
+    const target = clamp(sp, floor, ceil);
     if (sp > 0.001 && target !== sp) {
-      ball.vx *= target / sp;
-      ball.vy *= target / sp;
+      b.vx *= target / sp;
+      b.vy *= target / sp;
     }
     // keep the flight path out of the two degenerate cases: a flat skim across
     // the field, and a perfectly vertical ping-pong that can never clear a level
-    const s = Math.hypot(ball.vx, ball.vy);
-    if (Math.abs(ball.vy) < s * MIN_VY_FRAC) {
-      const sign = ball.vy >= 0 ? 1 : -1;
-      ball.vy = sign * s * MIN_VY_FRAC;
-      const rem = Math.sqrt(Math.max(s * s - ball.vy * ball.vy, 0));
-      ball.vx = Math.sign(ball.vx || 1) * rem;
+    const s = Math.hypot(b.vx, b.vy);
+    if (Math.abs(b.vy) < s * MIN_VY_FRAC) {
+      const sign = b.vy >= 0 ? 1 : -1;
+      b.vy = sign * s * MIN_VY_FRAC;
+      const rem = Math.sqrt(Math.max(s * s - b.vy * b.vy, 0));
+      b.vx = Math.sign(b.vx || 1) * rem;
     }
-    if (Math.abs(ball.vx) < s * MIN_VX_FRAC) {
-      const sign = ball.vx >= 0 ? 1 : -1;
-      ball.vx = sign * s * MIN_VX_FRAC;
-      const rem = Math.sqrt(Math.max(s * s - ball.vx * ball.vx, 0));
-      ball.vy = Math.sign(ball.vy || -1) * rem;
+    if (Math.abs(b.vx) < s * MIN_VX_FRAC) {
+      const sign = b.vx >= 0 ? 1 : -1;
+      b.vx = sign * s * MIN_VX_FRAC;
+      const rem = Math.sqrt(Math.max(s * s - b.vx * b.vx, 0));
+      b.vy = Math.sign(b.vy || -1) * rem;
     }
   }
 
@@ -294,6 +391,7 @@
       game.combo = Math.min(game.combo + 1, 9);
       game.shake = Math.min(game.shake + 5, 14);
       spawnShards(b, nx, ny);
+      maybeDropPower(b);
       blip(180 + Math.random() * 90, 0.14, 'sawtooth', 0.05);
     } else {
       game.shake = Math.min(game.shake + 2, 8);
@@ -315,10 +413,89 @@
     }
   }
 
+  // ---------------------------------------------------------------- power-ups
+  function maybeDropPower(brick) {
+    if (game.powerups.length >= 3) return;
+    if (Math.random() > 0.17) return;
+    let key = POWER_KEYS[Math.floor(Math.random() * POWER_KEYS.length)];
+    if (key === 'life' && Math.random() < 0.6) key = 'wide';        // keep lives rare
+    game.powerups.push({
+      key, x: brick.x + brick.w / 2, y: brick.y + brick.h / 2,
+      vy: 132, vx: rand(-24, 24), spin: rand(-1.6, 1.6), rot: 0, life: 1
+    });
+  }
+
+  function collectPower(pu) {
+    const spec = POWERS[pu.key];
+    game.pickup = { label: spec.label, color: spec.color, life: 1 };
+    game.score += 150;
+    blip(880, 0.12, 'triangle', 0.05);
+    blip(1180, 0.16, 'triangle', 0.04);
+
+    if (pu.key === 'life') {
+      game.lives += 1;
+      return;
+    }
+    if (pu.key === 'multi') {
+      const src = balls[0];
+      if (!src || balls.length >= 5) return;
+      const speed = Math.max(Math.hypot(src.vx, src.vy), levelSpeed(game.level) * 0.9);
+      for (const off of [-0.5, 0.5]) {
+        const a = Math.atan2(src.vy, src.vx) + off;
+        const nb = newBall(src.x, src.y);
+        nb.vx = Math.cos(a) * speed;
+        nb.vy = Math.sin(a) * speed;
+        balls.push(nb);
+      }
+      return;
+    }
+    if (pu.key === 'slow' && game.effects.slow <= 0) {
+      for (const b of balls) { b.vx *= SLOW_FACTOR; b.vy *= SLOW_FACTOR; }
+    }
+    game.effects[pu.key] = spec.dur;
+  }
+
+  function updatePowerups(dt) {
+    const pr = paddleRect();
+    for (const pu of game.powerups) {
+      pu.vy = Math.min(pu.vy + 40 * dt, 300);
+      pu.x += pu.vx * dt;
+      pu.y += pu.vy * dt;
+      pu.rot += pu.spin * dt;
+      if (pu.x < 20 || pu.x > W - 20) pu.vx *= -1;
+      const r = 19;
+      if (pu.y + r > pr.y && pu.y - r < pr.y + pr.h &&
+          pu.x + r > pr.x && pu.x - r < pr.x + pr.w) {
+        collectPower(pu);
+        pu.life = 0;
+      } else if (pu.y - r > H) {
+        pu.life = 0;
+      }
+    }
+    game.powerups = game.powerups.filter(p => p.life > 0);
+
+    for (const key of ['wide', 'slow', 'grip']) {
+      if (game.effects[key] <= 0) continue;
+      game.effects[key] -= dt;
+      if (game.effects[key] <= 0) {
+        game.effects[key] = 0;
+        if (key === 'slow') for (const b of balls) { b.vx /= SLOW_FACTOR; b.vy /= SLOW_FACTOR; }
+        if (key === 'grip') for (const b of balls) if (b.stuck) releaseStuck(b);
+      }
+    }
+    if (game.pickup) {
+      game.pickup.life -= dt * 0.55;
+      if (game.pickup.life <= 0) game.pickup = null;
+    }
+  }
+
+  // ---------------------------------------------------------------- flow
   function loseLife() {
     game.lives -= 1;
     game.combo = 1;
     game.flash = 1;
+    game.effects.wide = game.effects.slow = game.effects.grip = 0;
+    game.powerups.length = 0;
     blip(120, 0.35, 'sine', 0.07);
     if (game.lives <= 0) {
       gameOver(false);
@@ -360,6 +537,7 @@
     game.combo = 1;
     buildLevel(game.level);
     resetBall();
+    game.mode = 'intro';
     show(null);
   }
 
@@ -370,6 +548,7 @@
     if (keys.left) target = paddle.x - 620 * dt;
     if (keys.right) target = paddle.x + 620 * dt;
     // smooth follow keeps the paddle feeling like it has mass
+    paddle.w += (paddleW() - paddle.w) * Math.min(1, dt * 9);
     paddle.x += (target - paddle.x) * Math.min(1, dt * 22);
     paddle.x = clamp(paddle.x, paddle.w / 2, W - paddle.w / 2);
     paddle.vx = (paddle.x - prev) / Math.max(dt, 0.0001);
@@ -379,49 +558,49 @@
     return { x: paddle.x - paddle.w / 2, y: PADDLE_Y, w: paddle.w, h: PADDLE_H };
   }
 
-  function stepBall(dt) {
+  function stepBall(b, dt) {
     // Magnus force from spin curves the flight path
-    const sp = Math.hypot(ball.vx, ball.vy);
+    const sp = Math.hypot(b.vx, b.vy);
     if (sp > 1) {
-      const ax = -ball.vy / sp * ball.spin * MAGNUS * sp * sp;
-      const ay = ball.vx / sp * ball.spin * MAGNUS * sp * sp;
-      ball.vx += ax * dt;
-      ball.vy += ay * dt;
+      const ax = -b.vy / sp * b.spin * MAGNUS * sp * sp;
+      const ay = b.vx / sp * b.spin * MAGNUS * sp * sp;
+      b.vx += ax * dt;
+      b.vy += ay * dt;
     }
-    ball.spin *= Math.exp(-SPIN_DECAY * dt);
+    b.spin *= Math.exp(-SPIN_DECAY * dt);
 
-    ball.x += ball.vx * dt;
-    ball.y += ball.vy * dt;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
 
     // walls
-    if (ball.x - BALL_R < 0) { ball.x = BALL_R; reflect(-1, 0, 1); applySpinFromContact(-1, 0); blip(520, 0.04, 'square', 0.03); }
-    if (ball.x + BALL_R > W) { ball.x = W - BALL_R; reflect(1, 0, 1); applySpinFromContact(1, 0); blip(520, 0.04, 'square', 0.03); }
-    if (ball.y - BALL_R < FIELD_TOP) { ball.y = FIELD_TOP + BALL_R; reflect(0, -1, 1); applySpinFromContact(0, -1); blip(560, 0.04, 'square', 0.03); }
+    if (b.x - BALL_R < 0) { b.x = BALL_R; reflect(b, -1, 0, 1); applySpinFromContact(b, -1, 0); blip(520, 0.04, 'square', 0.03); }
+    if (b.x + BALL_R > W) { b.x = W - BALL_R; reflect(b, 1, 0, 1); applySpinFromContact(b, 1, 0); blip(520, 0.04, 'square', 0.03); }
+    if (b.y - BALL_R < FIELD_TOP) { b.y = FIELD_TOP + BALL_R; reflect(b, 0, -1, 1); applySpinFromContact(b, 0, -1); blip(560, 0.04, 'square', 0.03); }
 
     // bricks — resolve the deepest overlap first
     let best = null;
-    for (const b of game.bricks) {
-      if (!b.alive) continue;
-      const hit = circleRectHit(ball.x, ball.y, BALL_R, b);
-      if (hit && (!best || hit.depth > best.hit.depth)) best = { b, hit };
+    for (const br of game.bricks) {
+      if (!br.alive) continue;
+      const hit = circleRectHit(b.x, b.y, BALL_R, br);
+      if (hit && (!best || hit.depth > best.hit.depth)) best = { br, hit };
     }
     if (best) {
-      const { b, hit } = best;
-      ball.x += hit.nx * hit.depth;
-      ball.y += hit.ny * hit.depth;
-      reflect(hit.nx, hit.ny, 1);
-      applySpinFromContact(hit.nx, hit.ny);
-      damageBrick(b, hit.nx, hit.ny);
+      const { br, hit } = best;
+      b.x += hit.nx * hit.depth;
+      b.y += hit.ny * hit.depth;
+      reflect(b, hit.nx, hit.ny, 1);
+      applySpinFromContact(b, hit.nx, hit.ny);
+      damageBrick(br, hit.nx, hit.ny);
     }
 
     // bumpers — springy, indestructible
     for (const bp of game.bumpers) {
-      const hit = circleRectHit(ball.x, ball.y, BALL_R, bp);
+      const hit = circleRectHit(b.x, b.y, BALL_R, bp);
       if (!hit) continue;
-      ball.x += hit.nx * hit.depth;
-      ball.y += hit.ny * hit.depth;
-      reflect(hit.nx, hit.ny, 1.03);
-      applySpinFromContact(hit.nx, hit.ny);
+      b.x += hit.nx * hit.depth;
+      b.y += hit.ny * hit.depth;
+      reflect(b, hit.nx, hit.ny, 1.03);
+      applySpinFromContact(b, hit.nx, hit.ny);
       bp.glow = 1;
       game.shake = Math.min(game.shake + 3, 10);
       blip(760, 0.07, 'triangle', 0.04);
@@ -429,23 +608,29 @@
 
     // paddle
     const pr = paddleRect();
-    const hit = circleRectHit(ball.x, ball.y, BALL_R, pr);
-    if (hit && ball.vy > 0) {
-      ball.x += hit.nx * hit.depth;
-      ball.y += hit.ny * hit.depth;
-      const speed = Math.min(Math.hypot(ball.vx, ball.vy) * 1.004, MAX_SPEED);
-      const offset = clamp((ball.x - paddle.x) / (paddle.w / 2), -1, 1);
-      const angle = -Math.PI / 2 + offset * 1.08;      // curved paddle face
-      ball.vx = Math.cos(angle) * speed + paddle.vx * 0.16;
-      ball.vy = -Math.abs(Math.sin(angle) * speed);
-      ball.spin = clamp(ball.spin - paddle.vx * 0.016 - offset * 3, -16, 16);
+    const hit = circleRectHit(b.x, b.y, BALL_R, pr);
+    if (hit && b.vy > 0) {
+      b.x += hit.nx * hit.depth;
+      b.y += hit.ny * hit.depth;
+      const offset = clamp((b.x - paddle.x) / (paddle.w / 2), -1, 1);
       game.combo = 1;
+      if (game.effects.grip > 0) {
+        b.stuck = true;
+        b.stuckOff = offset;
+        b.vx = 0; b.vy = 0; b.spin = 0;
+        b.y = PADDLE_Y - BALL_R - 2;
+        blip(240, 0.09, 'sine', 0.05);
+        return;
+      }
+      const speed = Math.min(Math.hypot(b.vx, b.vy) * 1.004, MAX_SPEED);
+      const angle = -Math.PI / 2 + offset * 1.08;      // curved paddle face
+      b.vx = Math.cos(angle) * speed + paddle.vx * 0.16;
+      b.vy = -Math.abs(Math.sin(angle) * speed);
+      b.spin = clamp(b.spin - paddle.vx * 0.016 - offset * 3, -16, 16);
       blip(300 + Math.abs(offset) * 260, 0.06, 'triangle', 0.045);
     }
 
-    clampSpeed();
-
-    if (ball.y - BALL_R > H) loseLife();
+    clampSpeed(b);
   }
 
   function update(dt) {
@@ -478,7 +663,7 @@
 
     for (const b of game.bricks) {
       b.hit = Math.max(0, b.hit - dt * 4);
-      if (b.drift) b.x = b.homeX + Math.sin(game.time * 0.7 + b.phase) * b.drift;
+      if (b.drift && game.mode !== 'intro') b.x = b.homeX + Math.sin(game.time * 0.7 + b.phase) * b.drift;
     }
     for (const bp of game.bumpers) bp.glow = Math.max(0, bp.glow - dt * 3);
 
@@ -487,40 +672,63 @@
 
     if (game.mode === 'attract' || game.mode === 'levelclear' || game.mode === 'over' || game.mode === 'paused') return;
 
-    updatePaddle(dt);
-
-    if (game.mode === 'serve') {
-      ball.x = paddle.x;
-      ball.y = PADDLE_Y - BALL_R - 4;
-      ball.angle = -Math.PI / 2;
+    if (game.mode === 'intro') {
+      game.intro += dt;
+      paddle.targetX = W / 2;
+      paddle.x = W / 2;
+      if (game.intro >= INTRO_END) {
+        game.intro = INTRO_END;
+        resetBall();
+      }
       return;
     }
 
-    // substep so a fast ball can never tunnel through a brick
-    const speed = Math.hypot(ball.vx, ball.vy);
-    const steps = clamp(Math.ceil(speed * dt / (BALL_R * 0.5)), 1, 8);
-    const sub = dt / steps;
-    for (let i = 0; i < steps && game.mode === 'play'; i++) stepBall(sub);
+    updatePaddle(dt);
+    updatePowerups(dt);
 
-    if (game.mode === 'play') {
-      ball.angle = Math.atan2(ball.vy, ball.vx);
-      game.trail.unshift({ x: ball.x, y: ball.y, a: ball.angle });
-      if (game.trail.length > 12) game.trail.pop();
-      if (!game.bricks.some(b => b.alive)) levelClear();
+    if (game.mode === 'serve') {
+      const b = balls[0];
+      b.x = paddle.x;
+      b.y = PADDLE_Y - BALL_R - 4;
+      b.angle = -Math.PI / 2;
+      return;
     }
+
+    for (const b of balls) {
+      if (b.stuck) {
+        b.x = clamp(paddle.x + b.stuckOff * paddle.w / 2, BALL_R, W - BALL_R);
+        b.y = PADDLE_Y - BALL_R - 2;
+        continue;
+      }
+      // substep so a fast ball can never tunnel through a brick
+      const speed = Math.hypot(b.vx, b.vy);
+      const steps = clamp(Math.ceil(speed * dt / (BALL_R * 0.5)), 1, 8);
+      const sub = dt / steps;
+      for (let i = 0; i < steps; i++) stepBall(b, sub);
+
+      b.angle = Math.atan2(b.vy, b.vx);
+      b.trail.unshift({ x: b.x, y: b.y, a: b.angle });
+      if (b.trail.length > 12) b.trail.pop();
+    }
+
+    for (let i = balls.length - 1; i >= 0; i--) {
+      if (balls[i].y - BALL_R > H) balls.splice(i, 1);
+    }
+    if (balls.length === 0) { loseLife(); return; }
+
+    if (!game.bricks.some(b => b.alive)) levelClear();
   }
 
   // ---------------------------------------------------------------- render
-  function drawPrism(img, x, y, w, h, alpha = 1, rot = 0) {
+  // One helper draws a prism in any pose: `rot` 0 stands it up like the Modal
+  // mark, PI/2 lays it flat as a brick, and `mirror` flips to the other half.
+  function drawSprite(img, cx, cy, dw, dh, rot, mirror, alpha) {
     ctx.save();
-    ctx.globalAlpha = alpha;
-    if (rot) {
-      ctx.translate(x + w / 2, y + h / 2);
-      ctx.rotate(rot);
-      ctx.drawImage(img, -w / 2, -h / 2, w, h);
-    } else {
-      ctx.drawImage(img, x, y, w, h);
-    }
+    ctx.globalAlpha = alpha === undefined ? 1 : alpha;
+    ctx.translate(cx, cy);
+    if (rot) ctx.rotate(rot);
+    if (mirror) ctx.scale(-1, 1);
+    ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
     ctx.restore();
   }
 
@@ -533,8 +741,8 @@
     for (const a of game.ambient) {
       const img = a.green ? IMG.green : IMG.grey;
       const h = a.size;
-      const w = h * (a.green ? 556 / 576 : BRICK_ASPECT);
-      drawPrism(img, a.x - w / 2, a.y - h / 2, w, h, a.alpha * ambientMul, a.rot);
+      const w = h * (a.green ? 556 / 576 : PRISM_ASPECT);
+      drawSprite(img, a.x, a.y, w, h, a.rot, false, a.alpha * ambientMul);
     }
 
     // field grid
@@ -550,25 +758,64 @@
     ctx.restore();
   }
 
+  // progress of a single brick through the intro, as a pose to draw
+  function introPose(b) {
+    const t = game.intro;
+    const flyT = clamp((t - b.flyDelay) / FLY_DUR, 0, 1);
+    const unfoldStart = HOLD_END + b.unfoldDelay;
+    const unfoldT = clamp((t - unfoldStart) / UNFOLD_DUR, 0, 1);
+
+    const gx = b.x + b.w / 2, gy = b.y + b.h / 2;
+    if (unfoldT > 0) {
+      const u = easeInOut(unfoldT);
+      return {
+        cx: lerp(b.logoX, gx, u),
+        cy: lerp(b.logoY, gy, u),
+        dw: lerp(STAND_W, BRICK_H, u),
+        dh: lerp(STAND_H, BRICK_W, u),
+        rot: lerp(0, Math.PI / 2, u),
+        alpha: 1
+      };
+    }
+    const f = easeOut(flyT);
+    return {
+      cx: lerp(b.flyX, b.logoX, f),
+      cy: lerp(b.flyY, b.logoY, f),
+      dw: STAND_W,
+      dh: STAND_H,
+      rot: lerp(b.flyRot, 0, f),
+      alpha: 0.15 + 0.85 * f
+    };
+  }
+
   function drawBricks() {
+    const intro = game.mode === 'intro';
     for (const b of game.bricks) {
       if (!b.alive) continue;
       const shade = b.hp === 3 ? 1.25 : b.hp === 2 ? 0.95 : 0.62;
-      const img = tintedGrey(shade);
+      const img = intro ? IMG.green : tintedGrey(shade);
       ctx.save();
-      if (b.hit > 0) {
+      if (intro) {
+        ctx.shadowColor = 'rgba(61,220,110,0.5)';
+        ctx.shadowBlur = 16;
+      } else if (b.hit > 0) {
         ctx.shadowColor = 'rgba(255,255,255,0.9)';
         ctx.shadowBlur = 22 * b.hit;
       }
-      ctx.drawImage(img, b.x, b.y, b.w, b.h);
+      if (intro) {
+        const p = introPose(b);
+        drawSprite(img, p.cx, p.cy, p.dw, p.dh, p.rot, b.mirror, p.alpha);
+      } else {
+        drawSprite(img, b.x + b.w / 2, b.y + b.h / 2, BRICK_H, BRICK_W, Math.PI / 2, b.mirror, 1);
+      }
       ctx.restore();
-      if (b.hp > 1) {
+      if (!intro && b.hp > 1) {
         // armour pips: one per remaining hit
         ctx.save();
         ctx.fillStyle = 'rgba(255,255,255,0.85)';
         for (let i = 0; i < b.hp - 1; i++) {
           ctx.beginPath();
-          ctx.arc(b.x + b.w / 2 + (i - (b.hp - 2) / 2) * 8, b.y + b.h - 11, 2.1, 0, Math.PI * 2);
+          ctx.arc(b.x + b.w / 2 + (i - (b.hp - 2) / 2) * 9, b.y + b.h - 8, 2.1, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.restore();
@@ -591,12 +838,12 @@
     const n = Math.max(3, Math.round(pr.w / 46));
     const pw = pr.w / n;
     const ph = PADDLE_H * 1.7;
-    const py = pr.y + (PADDLE_H - ph) / 2 + 2;
+    const cy = pr.y + PADDLE_H / 2;
     ctx.save();
-    ctx.shadowColor = 'rgba(61, 220, 110, 0.55)';
+    ctx.shadowColor = game.effects.grip > 0 ? 'rgba(176,107,255,0.6)' : 'rgba(61, 220, 110, 0.55)';
     ctx.shadowBlur = 22;
     for (let i = 0; i < n; i++) {
-      ctx.drawImage(IMG.green, pr.x + i * pw, py, pw + 0.6, ph);
+      drawSprite(IMG.green, pr.x + (i + 0.5) * pw, cy, ph, pw + 0.6, Math.PI / 2, i % 2 === 1, 1);
     }
     ctx.restore();
     // contact highlight along the paddle face
@@ -605,41 +852,106 @@
     grad.addColorStop(0.5, 'rgba(180,255,205,0.75)');
     grad.addColorStop(1, 'rgba(61,220,110,0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(pr.x, py - 2, pr.w, 2);
+    ctx.fillRect(pr.x, cy - ph / 2 - 2, pr.w, 2);
   }
 
-  function drawBall() {
+  // the paddle joins the intro: one upright prism that lies down into the bar
+  function drawPaddleIntro() {
+    const t = game.intro;
+    const u = easeInOut(clamp((t - HOLD_END - UNFOLD_STAGGER * 0.5) / UNFOLD_DUR, 0, 1));
+    const cy = PADDLE_Y + PADDLE_H / 2;
+    const w = paddle.baseW;
+    if (u <= 0) {
+      const rise = easeOut(clamp(t / (FLY_DUR + FLY_STAGGER), 0, 1));
+      drawSprite(IMG.green, W / 2, lerp(H + 90, cy, rise), STAND_W, STAND_H, 0, false, rise);
+      return;
+    }
+    const n = Math.max(3, Math.round(w / 46));
+    const pw = w / n;
+    const ph = PADDLE_H * 1.7;
+    ctx.save();
+    ctx.shadowColor = 'rgba(61,220,110,0.55)';
+    ctx.shadowBlur = 22;
+    for (let i = 0; i < n; i++) {
+      const targetX = W / 2 - w / 2 + (i + 0.5) * pw;
+      drawSprite(
+        IMG.green,
+        lerp(W / 2, targetX, u), cy,
+        lerp(STAND_W, ph, u), lerp(STAND_H, pw + 0.6, u),
+        lerp(0, Math.PI / 2, u), i % 2 === 1, 1
+      );
+    }
+    ctx.restore();
+  }
+
+  function drawIntroLabel() {
+    const t = game.intro;
+    const a = clamp(Math.min((t - 0.35) * 3, (HOLD_END + 0.25 - t) * 3), 0, 1);
+    if (a <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#6b7d72';
+    ctx.font = '700 12px Inter, Helvetica, Arial, sans-serif';
+    ctx.fillText('L E V E L  ' + game.level, W / 2, FIELD_TOP + 386);
+    ctx.fillStyle = '#fff';
+    ctx.font = '800 34px Inter, Helvetica, Arial, sans-serif';
+    ctx.fillText(LEVEL_NAMES[(game.level - 1) % LEVEL_NAMES.length], W / 2, FIELD_TOP + 424);
+    ctx.restore();
+  }
+
+  function drawBall(b) {
     const h = BALL_R * 2.55;
     const w = h * (770 / 882);
-    // trail ghosts
-    for (let i = game.trail.length - 1; i >= 1; i--) {
-      const t = game.trail[i];
-      const a = 0.16 * (1 - i / game.trail.length);
-      ctx.save();
-      ctx.globalAlpha = a;
-      ctx.translate(t.x, t.y);
-      ctx.rotate(t.a);
-      ctx.drawImage(IMG.ball, -w / 2, -h / 2, w, h);
-      ctx.restore();
+    for (let i = b.trail.length - 1; i >= 1; i--) {
+      const t = b.trail[i];
+      drawSprite(IMG.ball, t.x, t.y, w, h, t.a, false, 0.16 * (1 - i / b.trail.length));
     }
     ctx.save();
-    ctx.translate(ball.x, ball.y);
-    ctx.rotate(ball.angle);          // the ">" always points where the ball is heading
     ctx.shadowColor = 'rgba(255,255,255,0.65)';
     ctx.shadowBlur = 20;
-    ctx.drawImage(IMG.ball, -w / 2, -h / 2, w, h);
+    // the ">" always points where the ball is heading
+    drawSprite(IMG.ball, b.x, b.y, w, h, b.angle, false, 1);
     ctx.restore();
+  }
+
+  function drawPowerups() {
+    for (const pu of game.powerups) {
+      const spec = POWERS[pu.key];
+      const r = 19;
+      ctx.save();
+      ctx.translate(pu.x, pu.y);
+      ctx.rotate(Math.sin(pu.rot) * 0.16);
+      ctx.shadowColor = spec.color;
+      ctx.shadowBlur = 20;
+      ctx.fillStyle = 'rgba(0,0,0,0.72)';
+      ctx.strokeStyle = spec.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(-r, -r, r * 2, r * 2, 7);
+      else ctx.rect(-r, -r, r * 2, r * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      const ih = 22, iw = ih * (103 / 123);
+      ctx.globalAlpha = 0.96;
+      ctx.drawImage(IMG.icon, -iw / 2, -ih / 2, iw, ih);
+      ctx.restore();
+
+      ctx.save();
+      ctx.globalAlpha = 0.8;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = spec.color;
+      ctx.font = '800 9px Inter, Helvetica, Arial, sans-serif';
+      ctx.fillText(spec.label, pu.x, pu.y + r + 12);
+      ctx.restore();
+    }
   }
 
   function drawParticles() {
     for (const p of game.particles) {
       const img = tintedGrey(clamp(p.tint, 0.5, 1.4));
-      ctx.save();
-      ctx.globalAlpha = clamp(p.life, 0, 1) * 0.9;
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.rot);
-      ctx.drawImage(img, -p.size / 2, -p.size / 2, p.size * BRICK_ASPECT, p.size);
-      ctx.restore();
+      drawSprite(img, p.x, p.y, p.size * PRISM_ASPECT, p.size, p.rot, false, clamp(p.life, 0, 1) * 0.9);
     }
   }
 
@@ -674,6 +986,29 @@
       ctx.fillText('×' + game.combo, 150, 35);
     }
 
+    // active power-up timers
+    ctx.textAlign = 'left';
+    let px = 210;
+    for (const key of ['wide', 'slow', 'grip']) {
+      if (game.effects[key] <= 0) continue;
+      const spec = POWERS[key];
+      const label = spec.label + ' ' + Math.ceil(game.effects[key]);
+      ctx.font = '800 10px Inter, Helvetica, Arial, sans-serif';
+      const w = ctx.measureText(label).width + 18;
+      ctx.globalAlpha = game.effects[key] < 3 ? 0.4 + 0.6 * Math.abs(Math.sin(game.time * 7)) : 1;
+      ctx.strokeStyle = spec.color;
+      ctx.fillStyle = 'rgba(255,255,255,0.05)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(px, 18, w, 17, 8);
+      else ctx.rect(px, 18, w, 17);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = spec.color;
+      ctx.fillText(label, px + 9, 27);
+      ctx.globalAlpha = 1;
+      px += w + 8;
+    }
+
     // lives as Devin marks
     ctx.textAlign = 'right';
     ctx.font = '700 11px Inter, Helvetica, Arial, sans-serif';
@@ -686,8 +1021,20 @@
     ctx.restore();
   }
 
+  function drawPickupToast() {
+    if (!game.pickup) return;
+    const a = clamp(game.pickup.life, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = game.pickup.color;
+    ctx.font = '800 26px Inter, Helvetica, Arial, sans-serif';
+    ctx.fillText(game.pickup.label, W / 2, PADDLE_Y - 120 - (1 - a) * 30);
+    ctx.restore();
+  }
+
   function drawServeHint() {
-    if (game.mode !== 'serve') return;
+    if (game.mode !== 'serve' && !(game.mode === 'play' && balls.some(b => b.stuck))) return;
     ctx.save();
     ctx.globalAlpha = 0.55 + Math.sin(game.time * 5) * 0.25;
     ctx.textAlign = 'center';
@@ -704,15 +1051,21 @@
     }
     drawBackground();
 
-    const playing = game.mode !== 'attract';
-    if (playing) {
+    if (game.mode !== 'attract') {
       drawBricks();
-      drawBumpers();
-      drawParticles();
-      drawPaddle();
-      if (game.mode !== 'over') drawBall();
+      if (game.mode === 'intro') {
+        drawPaddleIntro();
+        drawIntroLabel();
+      } else {
+        drawBumpers();
+        drawParticles();
+        drawPowerups();
+        drawPaddle();
+        if (game.mode !== 'over') for (const b of balls) drawBall(b);
+        drawPickupToast();
+        drawServeHint();
+      }
       drawHud();
-      drawServeHint();
     }
 
     if (game.flash > 0) {
@@ -778,7 +1131,7 @@
     requestAnimationFrame(frame);
   }
 
-  window.PRISM = { game, ball, paddle, startGame, nextLevel };
+  window.PRISM = { game, balls, paddle, startGame, nextLevel, POWERS };
 
   loadAssets().then(() => {
     show('start');
