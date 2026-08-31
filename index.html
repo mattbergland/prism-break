@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>PRISM BREAK — Modal × Cognition</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div id="stage">
+  <canvas id="game" width="960" height="660"></canvas>
+
+  <!-- START SCREEN -->
+  <div class="screen" id="screen-start">
+    <div class="brand">
+      <img class="brand-modal" src="assets/modal_wordmark_light.png" alt="Modal" />
+      <span class="brand-x">&times;</span>
+      <span class="brand-cog">
+        <img src="assets/devin_ball.png" alt="Devin" />
+        <span>COGNITION</span>
+      </span>
+    </div>
+    <h1 class="title">PRISM<span class="title-gap"></span>BREAK</h1>
+    <p class="tagline">Break the grey. Bounce the green.</p>
+    <button class="btn" id="btn-start">START</button>
+    <p class="hint">MOVE mouse or &larr; &rarr; &nbsp;·&nbsp; SPACE to launch &nbsp;·&nbsp; P to pause</p>
+  </div>
+
+  <!-- LEVEL CLEAR -->
+  <div class="screen hidden" id="screen-level">
+    <p class="eyebrow">LEVEL <span id="level-cleared">1</span> CLEAR</p>
+    <h2 class="subtitle" id="level-name">STACK ASSEMBLED</h2>
+    <dl class="stats">
+      <div><dt>SCORE</dt><dd id="level-score">0</dd></div>
+      <div><dt>BONUS</dt><dd id="level-bonus">0</dd></div>
+      <div><dt>LIVES</dt><dd id="level-lives">3</dd></div>
+    </dl>
+    <button class="btn" id="btn-next">NEXT LEVEL</button>
+  </div>
+
+  <!-- GAME OVER -->
+  <div class="screen hidden" id="screen-over">
+    <p class="eyebrow" id="over-eyebrow">GAME OVER</p>
+    <h2 class="subtitle" id="over-title">THE STACK HELD</h2>
+    <dl class="stats">
+      <div><dt>SCORE</dt><dd id="over-score">0</dd></div>
+      <div><dt>LEVEL</dt><dd id="over-level">1</dd></div>
+      <div><dt>BEST</dt><dd id="over-best">0</dd></div>
+    </dl>
+    <button class="btn" id="btn-again">PLAY AGAIN</button>
+    <div class="brand brand-small">
+      <img class="brand-modal" src="assets/modal_wordmark_light.png" alt="Modal" />
+      <span class="brand-x">&times;</span>
+      <span class="brand-cog">
+        <img src="assets/devin_ball.png" alt="Devin" />
+        <span>COGNITION</span>
+      </span>
+    </div>
+  </div>
+
+  <div class="screen pause hidden" id="screen-pause">
+    <h2 class="subtitle">PAUSED</h2>
+    <p class="hint">press P to resume</p>
+  </div>
+</div>
+<script src="game.js"></script>
+</body>
+</html>
